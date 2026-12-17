@@ -1,8 +1,10 @@
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -28,10 +30,12 @@ public sealed class StudioHubsConfigUpdateDto
 public sealed class ConfigController : ControllerBase
 {
     private readonly IUserManager _users;
+    private readonly IAuthorizationContext _authContext;
 
-    public ConfigController(IUserManager users)
+    public ConfigController(IUserManager users, IAuthorizationContext authContext)
     {
         _users = users;
+        _authContext = authContext;
     }
 
     [HttpGet]
@@ -62,9 +66,9 @@ public sealed class ConfigController : ControllerBase
     }
 
     [HttpPost]
-    public IActionResult Update([FromBody] StudioHubsConfigUpdateDto? incoming)
+    public async Task<IActionResult> Update([FromBody] StudioHubsConfigUpdateDto? incoming)
     {
-        var user = TryGetRequestUser();
+        var user = await TryGetRequestUserAsync().ConfigureAwait(false);
         if (user.Result is not null)
         {
             return user.Result;
@@ -158,29 +162,15 @@ public sealed class ConfigController : ControllerBase
         });
     }
 
-    private (User? User, IActionResult? Result) TryGetRequestUser()
+    private async Task<(User? User, IActionResult? Result)> TryGetRequestUserAsync()
     {
-        if (!TryGetRequestUserId(out var userId))
-        {
-            return (null, Unauthorized(new { ok = false, error = "X-Emby-UserId required." }));
-        }
-
-        var user = _users.GetUserById(userId);
+        var (user, _) = await RequestUserResolver.ResolveAsync(_authContext, _users, Request).ConfigureAwait(false);
         if (user is null)
         {
-            return (null, Unauthorized(new { ok = false, error = "User not found." }));
+            return (null, Unauthorized(new { ok = false, error = "Sign in to Jellyfin first." }));
         }
 
         return (user, null);
-    }
-
-    private bool TryGetRequestUserId(out Guid userId)
-    {
-        var userIdHeader =
-            Request.Headers["X-Emby-UserId"].FirstOrDefault() ??
-            Request.Headers["X-MediaBrowser-UserId"].FirstOrDefault();
-
-        return Guid.TryParse(userIdHeader, out userId) && userId != Guid.Empty;
     }
 
     private static bool IsAdminUser(User? user)

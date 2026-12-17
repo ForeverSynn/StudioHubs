@@ -297,8 +297,8 @@ async function getHeaders(extra = {}) {
 
   return {
     Accept: "application/json",
-    ...(token ? { "X-Emby-Authorization": embyAuth } : {}),
-    ...(token ? { "X-Emby-Token": token } : {}),
+    // Standard Authorization header: works with Jellyfin's legacy X-Emby/api_key auth turned off.
+    ...(token ? { Authorization: embyAuth } : {}),
     ...(userId ? { "X-Emby-UserId": userId, "X-MediaBrowser-UserId": userId } : {}),
     ...extra,
   };
@@ -600,10 +600,7 @@ async function fetchJson(url) {
   }
 
   const headers = await getHeaders();
-  const token = String(headers["X-Emby-Token"] || "").trim();
-  const requestUrl = token && !/[?&]api_key=/.test(url)
-    ? `${url}${url.includes("?") ? "&" : "?"}api_key=${encodeURIComponent(token)}`
-    : url;
+  const requestUrl = url;
 
   try {
     const res = await fetch(withServer(requestUrl), {

@@ -9,6 +9,7 @@ using Jellyfin.Plugin.StudioHubs;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using IOFile = System.IO.File;
@@ -39,10 +40,12 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
             "DreamWorks Animation"
         };
         private readonly IUserManager _users;
+        private readonly IAuthorizationContext _authContext;
 
-        public StudioHubsController(IUserManager users)
+        public StudioHubsController(IUserManager users, IAuthorizationContext authContext)
         {
             _users = users;
+            _authContext = authContext;
         }
 
         public sealed class ManualCollectionRequest
@@ -59,9 +62,9 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
         }
 
         [HttpGet("visibility")]
-        public IActionResult GetVisibility([FromQuery] string? profile = null)
+        public async Task<IActionResult> GetVisibility([FromQuery] string? profile = null)
         {
-            var userCheck = TryGetRequestUser();
+            var userCheck = await TryGetRequestUserAsync().ConfigureAwait(false);
             if (userCheck.Result is not null)
             {
                 var anonymousProfile = NormalizeProfile(profile);
@@ -108,9 +111,9 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
         }
 
         [HttpPost("visibility")]
-        public IActionResult SaveVisibility([FromBody] VisibilityRequest? request, [FromQuery] string? profile = null)
+        public async Task<IActionResult> SaveVisibility([FromBody] VisibilityRequest? request, [FromQuery] string? profile = null)
         {
-            var userCheck = TryGetRequestUser();
+            var userCheck = await TryGetRequestUserAsync().ConfigureAwait(false);
             if (userCheck.Result is not null)
             {
                 return userCheck.Result;
@@ -183,9 +186,9 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
         }
 
         [HttpPost("collection")]
-        public IActionResult AddCollection([FromBody] ManualCollectionRequest? request)
+        public async Task<IActionResult> AddCollection([FromBody] ManualCollectionRequest? request)
         {
-            var adminCheck = TryGetAdminUser();
+            var adminCheck = await TryGetAdminUserAsync().ConfigureAwait(false);
             if (adminCheck.Result is not null)
             {
                 return adminCheck.Result;
@@ -253,9 +256,9 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
         }
 
         [HttpDelete("collection")]
-        public IActionResult DeleteCollection([FromQuery] string? studioId)
+        public async Task<IActionResult> DeleteCollection([FromQuery] string? studioId)
         {
-            var adminCheck = TryGetAdminUser();
+            var adminCheck = await TryGetAdminUserAsync().ConfigureAwait(false);
             if (adminCheck.Result is not null)
             {
                 return adminCheck.Result;
@@ -304,7 +307,7 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
         [HttpPost("logo")]
         public async Task<IActionResult> UploadLogo([FromForm] string? studioId, [FromForm] IFormFile? file, CancellationToken ct)
         {
-            var adminCheck = TryGetAdminUser();
+            var adminCheck = await TryGetAdminUserAsync().ConfigureAwait(false);
             if (adminCheck.Result is not null)
             {
                 return adminCheck.Result;
@@ -341,10 +344,7 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
             var fileName = $"{SanitizeFileStem(entry.Name)}-{Guid.NewGuid():N}{ext}";
             var targetPath = Path.Combine(logosDir, fileName);
 
-            await using (var stream = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                await file.CopyToAsync(stream, ct).ConfigureAwait(false);
-            }
+            await SaveUploadAsync(file, targetPath, ct).ConfigureAwait(false);
 
             DeleteLooseFile(logosDir, entry.LogoFileName);
             entry.LogoFileName = fileName;
@@ -356,9 +356,9 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
         }
 
         [HttpDelete("logo")]
-        public IActionResult DeleteLogo([FromQuery] string? studioId)
+        public async Task<IActionResult> DeleteLogo([FromQuery] string? studioId)
         {
-            var adminCheck = TryGetAdminUser();
+            var adminCheck = await TryGetAdminUserAsync().ConfigureAwait(false);
             if (adminCheck.Result is not null)
             {
                 return adminCheck.Result;
@@ -408,13 +408,17 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
             }
 
             NoCache();
+            // An uploaded SVG is served from the Jellyfin origin. Opened directly (not through <img>),
+            // its scripts would run with access to the viewer's Jellyfin session. Sandbox it.
+            Response.Headers["Content-Security-Policy"] = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
+            Response.Headers["X-Content-Type-Options"] = "nosniff";
             return PhysicalFile(fullPath, GetImageMimeType(cleanFileName));
         }
 
         [HttpPost("video")]
         public async Task<IActionResult> UploadVideo([FromForm] string? name, [FromForm] IFormFile? file, CancellationToken ct)
         {
-            var adminCheck = TryGetAdminUser();
+            var adminCheck = await TryGetAdminUserAsync().ConfigureAwait(false);
             if (adminCheck.Result is not null)
             {
                 return adminCheck.Result;
@@ -447,10 +451,7 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
             var fileName = $"{SanitizeFileStem(cleanName)}-{Guid.NewGuid():N}{ext}";
             var targetPath = Path.Combine(videosDir, fileName);
 
-            await using (var stream = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                await file.CopyToAsync(stream, ct).ConfigureAwait(false);
-            }
+            await SaveUploadAsync(file, targetPath, ct).ConfigureAwait(false);
 
             if (existing is not null)
             {
@@ -479,9 +480,9 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
         }
 
         [HttpDelete("video")]
-        public IActionResult DeleteVideo([FromQuery] string? name)
+        public async Task<IActionResult> DeleteVideo([FromQuery] string? name)
         {
-            var adminCheck = TryGetAdminUser();
+            var adminCheck = await TryGetAdminUserAsync().ConfigureAwait(false);
             if (adminCheck.Result is not null)
             {
                 return adminCheck.Result;
@@ -552,9 +553,9 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
             return PhysicalFile(fullPath, GetMimeType(cleanFileName), enableRangeProcessing: true);
         }
 
-        private (User? User, Guid UserId, IActionResult? Result) TryGetAdminUser()
+        private async Task<(User? User, Guid UserId, IActionResult? Result)> TryGetAdminUserAsync()
         {
-            var userCheck = TryGetRequestUser();
+            var userCheck = await TryGetRequestUserAsync().ConfigureAwait(false);
             if (userCheck.Result is not null)
             {
                 return userCheck;
@@ -568,29 +569,15 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
             return userCheck;
         }
 
-        private (User? User, Guid UserId, IActionResult? Result) TryGetRequestUser()
+        private async Task<(User? User, Guid UserId, IActionResult? Result)> TryGetRequestUserAsync()
         {
-            if (!TryGetRequestUserId(out var userId))
-            {
-                return (null, Guid.Empty, Unauthorized(new { ok = false, error = "X-Emby-UserId gerekli." }));
-            }
-
-            var user = _users.GetUserById(userId);
+            var (user, userId) = await RequestUserResolver.ResolveAsync(_authContext, _users, Request).ConfigureAwait(false);
             if (user is null)
             {
                 return (null, Guid.Empty, Unauthorized(new { ok = false, error = "Kullanıcı bulunamadı." }));
             }
 
             return (user, userId, null);
-        }
-
-        private bool TryGetRequestUserId(out Guid userId)
-        {
-            var userIdHeader =
-                Request.Headers["X-Emby-UserId"].FirstOrDefault() ??
-                Request.Headers["X-MediaBrowser-UserId"].FirstOrDefault();
-
-            return Guid.TryParse(userIdHeader, out userId) && userId != Guid.Empty;
         }
 
         private static bool IsAdminUser(User? user)
@@ -605,9 +592,9 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
         }
 
         [HttpGet("studios-manage")]
-        public IActionResult GetStudiosManage()
+        public async Task<IActionResult> GetStudiosManage()
         {
-            var adminCheck = TryGetAdminUser();
+            var adminCheck = await TryGetAdminUserAsync().ConfigureAwait(false);
             if (adminCheck.Result is not null)
             {
                 return adminCheck.Result;
@@ -670,9 +657,9 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
         }
 
         [HttpPost("studios-manage")]
-        public IActionResult SaveStudiosManage([FromBody] StudiosManageRequest? request)
+        public async Task<IActionResult> SaveStudiosManage([FromBody] StudiosManageRequest? request)
         {
-            var adminCheck = TryGetAdminUser();
+            var adminCheck = await TryGetAdminUserAsync().ConfigureAwait(false);
             if (adminCheck.Result is not null)
             {
                 return adminCheck.Result;
@@ -890,6 +877,28 @@ namespace Jellyfin.Plugin.StudioHubs.Controllers
                 .Trim('-', '.');
 
             return string.IsNullOrWhiteSpace(sanitized) ? "studio-hub" : sanitized.ToLowerInvariant();
+        }
+
+        private static async Task SaveUploadAsync(IFormFile file, string targetPath, CancellationToken ct)
+        {
+            try
+            {
+                await using var stream = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                await file.CopyToAsync(stream, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // A cancelled or failed upload would otherwise leave a partial file that nothing references.
+                try
+                {
+                    IOFile.Delete(targetPath);
+                }
+                catch
+                {
+                }
+
+                throw;
+            }
         }
 
         private static void DeleteLooseFile(string rootDir, string? fileName)
